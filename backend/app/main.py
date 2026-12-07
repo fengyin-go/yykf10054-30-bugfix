@@ -5,14 +5,25 @@
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
+from app.diagnosis.service import diagnosis_service
 from app.routers import ROUTERS
 from app.store import store
 
-app = FastAPI(title="故障诊断台", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # 幂等播种「否认振动异常 + 矛盾补报」演练事件及其预测/研判挂接记录。
+    diagnosis_service.ensure_scenario()
+    yield
+
+
+app = FastAPI(title="故障诊断台", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

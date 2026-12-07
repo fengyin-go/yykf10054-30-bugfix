@@ -43,15 +43,33 @@
           <th v-for="column in meta.fields" :key="column">{{ column }}</th>
           <th>当前状态</th>
           <th>可执行动作</th>
+          <th v-if="evidenceModule" data-testid="evidence-column-head">症状判定与复核</th>
         </tr>
       </thead>
       <tbody>
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
-          <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
+          <td v-for="column in meta.fields" :key="column">
+            <template v-if="moduleKey === 'prediction' && column === '预测故障' && linked(row).diagnosis">
+              <span class="cat-badge" :data-category="linked(row).diagnosis!.category" data-testid="prediction-category-badge">
+                {{ row[column] ?? '—' }}
+              </span>
+              <span class="cat-conf">置信度 {{ row['置信度值'] }}</span>
+              <span v-if="linked(row).classification_history && linked(row).classification_history!.length > 1" class="cat-history">
+                （已随新证据更新 {{ linked(row).classification_history!.length }} 次）
+              </span>
+            </template>
+            <template v-else-if="moduleKey === 'review' && column === '最终结论' && linked(row).receipt">
+              <span class="receipt-mini" :data-category="linked(row).receipt!.conclusion_category">
+                回执 {{ linked(row).receipt!.receipt_no }} · {{ linked(row).receipt!.conclusion_category }}
+              </span>
+              <span class="receipt-mini-conclusion">{{ row[column] }}</span>
+            </template>
+            <template v-else>{{ row[column] ?? '—' }}</template>
+          </td>
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
-              v-for="action in meta.actions"
+              v-for="action in actionsFor(row)"
               :key="action"
               class="link"
               type="button"
@@ -61,9 +79,21 @@
               {{ action }}
             </button>
           </td>
+          <td v-if="evidenceModule" class="evidence-cell">
+            <button
+              v-if="linked(row).event_id"
+              class="btn evidence-btn"
+              type="button"
+              :data-testid="`open-evidence-${row.id}`"
+              @click="openEvidence(row)"
+            >
+              {{ moduleKey === 'review' ? '研判复核 / 签字回执' : '查看症状判定依据' }}
+            </button>
+            <span v-else class="evidence-none">无证据链</span>
+          </td>
         </tr>
         <tr v-if="!rows.length">
-          <td :colspan="meta.fields.length + 2" class="empty-state">
+          <td :colspan="meta.fields.length + (evidenceModule ? 3 : 2)" class="empty-state">
             暂无{{ meta.name }}数据，可先登记{{ meta.entity }}
           </td>
         </tr>
@@ -90,6 +120,15 @@
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
     </footer>
+
+    <DiagnosisDrawer
+      v-if="drawerRow"
+      :key="`${moduleKey}-${drawerRow.id}`"
+      :module-key="moduleKey"
+      :row="drawerRow"
+      @close="drawerRow = null"
+      @changed="reload"
+    />
   </section>
 </template>
 
@@ -103,6 +142,8 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
+import DiagnosisDrawer from '@/components/DiagnosisDrawer.vue'
+import type { LinkedRow } from '@/data/diagnosis'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -115,6 +156,27 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+
+// 诊断预测 / 人工研判两个模块挂载可复核的症状证据抽屉。
+const evidenceModule = computed(() => props.moduleKey === 'prediction' || props.moduleKey === 'review')
+const drawerRow = ref<EntryRow | null>(null)
+
+function linked(row: EntryRow): LinkedRow {
+  return row as unknown as LinkedRow
+}
+
+function openEvidence(row: EntryRow) {
+  errorMessage.value = ''
+  drawerRow.value = row
+}
+
+/** 已挂证据链的研判单，签字必须走证据抽屉（回执绑定快照），隐藏通用「研判确认」避免绕开回执。 */
+function actionsFor(row: EntryRow): string[] {
+  if (props.moduleKey === 'review' && linked(row).event_id) {
+    return meta.actions.filter((action) => action !== '研判确认')
+  }
+  return meta.actions
+}
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -192,3 +254,88 @@ async function reload() {
 
 onMounted(reload)
 </script>
+
+<style scoped>
+.evidence-cell {
+  min-width: 168px;
+}
+.evidence-btn {
+  min-height: 34px;
+  padding: 4px 12px;
+  font-size: 12.5px;
+  white-space: nowrap;
+  border-color: #175849;
+  color: #175849;
+  background: #f1f7f3;
+  font-weight: 700;
+}
+.evidence-btn:hover {
+  background: #175849;
+  color: #fff;
+}
+.evidence-none {
+  color: #94a3b8;
+  font-size: 12px;
+}
+.cat-badge {
+  display: inline-block;
+  border-radius: 6px;
+  padding: 2px 10px;
+  font-weight: 800;
+  font-size: 13px;
+  background: #e8edf2;
+  color: #475569;
+  margin-right: 6px;
+}
+.cat-badge[data-category='电气故障'] {
+  background: #fdf0d9;
+  color: #9a6700;
+}
+.cat-badge[data-category='轴承故障'] {
+  background: #fadcd7;
+  color: #9b1c12;
+}
+.cat-badge[data-category='未知'] {
+  background: #e8edf2;
+  color: #475569;
+}
+.cat-conf {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: #175849;
+  font-weight: 700;
+}
+.cat-history {
+  display: block;
+  font-size: 11px;
+  color: #9a6700;
+  margin-top: 2px;
+}
+.receipt-mini {
+  display: inline-block;
+  border-radius: 6px;
+  padding: 1px 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #d8f0e2;
+  color: #11633c;
+  margin-bottom: 2px;
+}
+.receipt-mini[data-category='轴承故障'] {
+  background: #fadcd7;
+  color: #9b1c12;
+}
+.receipt-mini[data-category='电气故障'] {
+  background: #fdf0d9;
+  color: #9a6700;
+}
+.receipt-mini-conclusion {
+  display: block;
+  font-size: 11.5px;
+  color: #50665e;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>
